@@ -12,7 +12,7 @@ Creates/rebuilds the scene "CCPP" (other scenes are untouched), then exports
 Blender axes:  +X east, +Y north (inland), +Z up.  Coast line at y = -60, sea to the south.
 """
 import bpy, bmesh, json, os
-from math import pi, sin, cos, radians
+from math import pi, sin, cos, radians, asin
 from mathutils import Vector, Matrix
 
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) if "__file__" in globals() else \
@@ -586,7 +586,7 @@ COAST = -60.0
 SEA_Z = -1.5
 
 # land: grid of boxes leaving holes for the ST-building pit and outfall channel
-XB = [-210, -110, -90, -70, -10, 21, 29, 130]
+XB = [-210, -110, -90, -70, -10, 21, 29, 130, 260, 390]
 YB = [COAST, -48, -38, -4, 150]
 HOLES = [(-70, -10, -38, -4), (21, 29, COAST, -48)]
 
@@ -604,7 +604,7 @@ simple("LAND", M['land'], C_SITE, build_land, eq="site", role="land")
 
 
 def build_seawall(bm):
-    for x0, x1 in ((-210, 21), (29, 130)):
+    for x0, x1 in ((-210, 21), (29, 390)):
         add_box(bm, (x1 - x0, 3.0, 5.0), ((x0 + x1) / 2, COAST - 1.2, -2.2), 0,
                 Matrix.Rotation(radians(-25), 3, 'X'))
 
@@ -627,9 +627,9 @@ simple("SEABED", M['concrete_d'], C_SITE, build_seabed, eq="sea")
 
 
 def build_roads(bm):
-    add_bbox(bm, -210, 130, 2, 8, 0, 0.06)        # E-W road between plant blocks
+    add_bbox(bm, -210, 390, 2, 8, 0, 0.06)        # E-W road between plant blocks
     add_bbox(bm, 11, 17, -46, 150, 0, 0.06)       # N-S road
-    add_bbox(bm, -210, 130, 84, 90, 0, 0.06)      # north road
+    add_bbox(bm, -210, 390, 84, 90, 0, 0.06)      # north road
 
 
 simple("ROADS", M['road'], C_SITE, build_roads, eq="site")
@@ -1081,19 +1081,7 @@ for k, Y in TRAINS:
     tower(f"TOWER{k}", -150, Y)
     pipe(f"LINE{k}", [(-130, Y, 6.6), (-150, Y, 20), (-205, Y, 20)], 0.07, M["line"], C_E, eq="tower", rad=0.1, segs=6, role=None)
 
-# fuel gas metering skid
-def fuel_skid(bm):
-    add_bbox(bm, -146, -136, -3, 3, 0, 0.4, 1)
-    for x in (-145, -137):
-        for yy in (-2.5, 2.5):
-            add_bbox(bm, x - 0.15, x + 0.15, yy - 0.15, yy + 0.15, 0.4, 3, 1)
-    add_tube(bm, (-146, -1, 1.4), (-136, -1, 1.4), 0.35, 12, 0)
-    add_tube(bm, (-146, 1, 1.4), (-136, 1, 1.4), 0.35, 12, 0)
-    for x in (-143, -140, -138):
-        add_tube(bm, (x, -1.6, 1.4), (x, 1.6, 1.4), 0.25, 8, 0)
-        add_tube(bm, (x, 0, 1.4), (x, 0, 2.6), 0.18, 8, 0)
-simple("FUEL_SKID", [M['p_fuel'], M['frame']], C_A, fuel_skid, eq="FUEL")
-label("FUEL", "연료가스 공급설비", (-141, 0, 5), "Fuel Gas Skid")
+# fuel gas metering skid: moved east next to the LNG terminal (see "fuel gas supply" after the LNG section)
 
 # ================================================== B: steam turbine hall ===
 SB = (-70, -10, -38, -4)          # footprint
@@ -1492,9 +1480,9 @@ for k, Y in TRAINS:
     pipe(f"FEEDWATER_BR{k}", [(-14, Y, 1.0), (-14, Y, 2.6)], 0.3, M['p_fw'], C_P, eq="BFP", rad=0.3)
 label("FW", "급수 배관", (-14, 6, 3.5), "Feedwater Line")
 
-# fuel gas lines
+# fuel gas branches: FUEL_HEADER (x = -124) -> GT #1 / #2 combustor manifolds
 for k, Y in TRAINS:
-    pts = [(-136, 0, 1.4), (-124, 0, 1.4), (-124, Y - 7, 1.4), (-77.5, Y - 7, 1.4), (-77.5, Y - 7, AX),
+    pts = [(-124, Y - 8.5, 1.4), (-124, Y - 7, 1.4), (-77.5, Y - 7, 1.4), (-77.5, Y - 7, AX),
            (-77.5, Y - 3.3, AX)]
     pipe(f"FUEL_LINE{k}", pts, 0.22, M['p_fuel'], C_P, eq="FUEL", rad=1.0)
 
@@ -1514,6 +1502,549 @@ def admin(bm):
     add_bbox(bm, -40.5, -19.5, 99.5, 118.5, 8, 8.5, 1)
 simple("BUILDINGS", [M['concrete'], M['roof']], C_SITE, admin, eq="ADMIN")
 label("ADMIN", "중앙제어실 / 본관", (55, 112, 16), "Control Building")
+
+# ===================================================== LNG receiving terminal ==
+# East of the outfall along the coast: 2 full-containment tanks, 2 spheres, vaporizers,
+# pipe rack -> unloading jetty -> LNG carrier (Moss type) moored alongside.
+C_L = mkcol("CCPP_LNG_Terminal")
+LDX = 100.0                               # whole terminal is drawn at x 70..232, then pushed east by LDX
+
+
+def lsimple(name, mats, col, fn, eq=None, role=None):
+    def shifted(bm):
+        fn(bm)
+        bmesh.ops.translate(bm, vec=(LDX, 0, 0), verts=bm.verts)
+    return simple(name, mats, col, shifted, eq=eq, role=role)
+
+
+def llabel(key, text, pos, sub=""):
+    label(key, text, (pos[0] + LDX, pos[1], pos[2]), sub)
+
+LM = dict(
+    shell=mat("LNGShell", "#eef0f1", metal=0.1, rough=0.55),
+    band=mat("LNGBand", "#c4302b", rough=0.55),
+    sband=mat("SphereBand", "#4b6660", metal=0.2, rough=0.5),
+    orv=mat("ORVPanel", "#9fc6cf", metal=0.4, rough=0.4),
+    hull=mat("ShipHull", "#1f2326", metal=0.2, rough=0.6),
+    deck=mat("ShipDeck", "#2e8b4a", rough=0.7),
+    funnel=mat("ShipFunnelTop", "#1a1a1a", rough=0.6),
+    antifoul=mat("ShipBottom", "#a8322d", rough=0.6),
+    fband=mat("ShipFunnelBand", "#1f5fae", rough=0.5),
+    lifeboat=mat("Lifeboat", "#ff7a1a", rough=0.5),
+)
+
+
+def add_dome(bm, c, R, rise, segs=48, rings=8, mi=0):
+    """shallow spherical cap: base circle radius R at c, apex rise above it"""
+    c = Vector(c)
+    Rs = (R * R + rise * rise) / (2 * rise)                    # sphere radius through rim and apex
+    a0 = asin(R / Rs)                                          # rim angle from the pole
+    zc = c.z + rise - Rs
+    rows = []
+    for k in range(rings):
+        a = a0 * (1 - k / rings)
+        rows.append([bm.verts.new((c.x + Rs * sin(a) * cos(2 * pi * i / segs),
+                                   c.y + Rs * sin(a) * sin(2 * pi * i / segs), zc + Rs * cos(a)))
+                     for i in range(segs)])
+    top = bm.verts.new((c.x, c.y, c.z + rise))
+    for k in range(rings - 1):
+        for i in range(segs):
+            j = (i + 1) % segs
+            f = bm.faces.new((rows[k][i], rows[k][j], rows[k + 1][j], rows[k + 1][i]))
+            f.material_index, f.smooth = mi, True
+    for i in range(segs):
+        f = bm.faces.new((rows[-1][i], rows[-1][(i + 1) % segs], top))
+        f.material_index, f.smooth = mi, True
+
+
+def add_sphere(bm, c, r, mi=0, u=40, v=24):
+    ret = bmesh.ops.create_uvsphere(bm, u_segments=u, v_segments=v, radius=r)
+    bmesh.ops.translate(bm, vec=Vector(c), verts=ret['verts'])
+    _setmi(ret['verts'], mi, True)
+    for f in _faces(ret['verts']):
+        f.smooth = True
+
+
+LNG_T = [(100.0, -28.0), (150.0, -28.0)]   # storage tanks (26 m clear gap between shells)
+LNG_TR, LNG_TH = 12.0, 22.0
+LNG_S = [(205.0, -14.0), (205.0, -40.0)]  # spheres
+LNG_SR, LNG_SZ = 6.5, 11.0
+RACK_Y, RACK_Z = -45.0, 5.0
+SEND_Y, SEND_Z = RACK_Y + 1.0, RACK_Z + 2.5   # send-out gas collector on the rack top tier
+JX = 178.0                                # jetty trestle axis
+J0, DXJ = 102.0, JX - 102.0               # jetty / ship are drawn around x=102, then shifted by DXJ
+SHIP_Y, SHIP_B, SHIP_D = -107.0, 11.0, 7.0  # centreline, half beam, deck height
+SHIP_X0, SHIP_X1 = 40.0, 192.0              # transom / stem at deck (local, before the DXJ shift)
+SHIP_KEEL, SHIP_RAKE, BOW_RISE = -6.0, 7.0, 2.5
+SHIP_TANKS = (67.0, 89.0, 123.0, 145.0)    # Moss tank covers; manifold gap between #2 and #3
+SHIP_COVER_R, SHIP_COVER_Z = 10.0, 3.5     # cover radius, skirt height above deck
+SHIP_TRUNK_Y, SHIP_TRUNK_Z = 4.0, SHIP_D + 13.3
+MANIFOLD_X = (101.0, 104.5, 108.0, 111.5)  # ship manifold = jetty loading arm positions
+SHIP_LOGO_X = 134.0
+
+
+def lng_yard(bm):
+    add_bbox(bm, 70, 232, -57, -2, 0, 0.05, 0)                              # asphalt yard
+    for x, y in LNG_T:
+        add_bbox(bm, x - 15, x + 15, y - 15, y + 15, 0.05, 0.14, 1)
+    for x, y in LNG_S:
+        add_bbox(bm, x - 9, x + 9, y - 9, y + 9, 0.05, 0.14, 1)
+    add_bbox(bm, 79, 113, -56, -46.5, 0.05, 0.14, 1)                         # vaporizer pad
+    add_bbox(bm, 116, 144, -56, -46.5, 0.05, 0.14, 1)                       # BOG / process pad
+    for x, y in LNG_T:                                                      # low bund curbs
+        for s in ((x - 14.5, y - 14.5, x + 14.5, y - 14.2), (x - 14.5, y + 14.2, x + 14.5, y + 14.5),
+                  (x - 14.5, y - 14.5, x - 14.2, y + 14.5), (x + 14.2, y - 14.5, x + 14.5, y + 14.5)):
+            add_bbox(bm, s[0], s[2], s[1], s[3], 0.14, 0.9, 2)
+
+
+lsimple("LNG_YARD", [M['road'], M['pad'], M['curb']], C_L, lng_yard, eq="site")
+
+
+def lng_tanks(bm):
+    for x, y in LNG_T:
+        add_tube(bm, (x, y, 0.14), (x, y, LNG_TH), LNG_TR, 64, 0)                    # outer shell
+        add_dome(bm, (x, y, LNG_TH), LNG_TR, 3.2, 64, 10, 0)                          # dome roof
+        add_tube(bm, (x, y, LNG_TH * 0.7), (x, y, LNG_TH * 0.7 + 1.8), LNG_TR + 0.08, 64, 1)  # red band
+        add_tube(bm, (x, y, LNG_TH - 0.5), (x, y, LNG_TH + 0.05), LNG_TR + 0.15, 64, 3)       # top stiffener
+        add_tube(bm, (x, y, 0.14), (x, y, 1.0), LNG_TR + 0.4, 64, 4)                          # base ring
+        # roof platform with pump columns and rail
+        add_bbox(bm, x - 3, x + 3, y - 2.5, y + 2.5, LNG_TH + 3.0, LNG_TH + 3.25, 2)
+        add_rail(bm, [(x - 3, y - 2.5), (x + 3, y - 2.5), (x + 3, y + 2.5), (x - 3, y + 2.5)], LNG_TH + 3.25, 3,
+                 closed=True)
+        for dx in (-1.5, 0, 1.5):
+            add_tube(bm, (x + dx, y - 1, LNG_TH + 3.25), (x + dx, y - 1, LNG_TH + 4.6), 0.35, 12, 3)
+        add_rail(bm, [(x + LNG_TR * cos(a), y + LNG_TR * sin(a)) for a in [pi * 0.15 + pi * 0.7 * i / 12
+                                                                          for i in range(13)]],
+                 LNG_TH, 3)
+        # stair tower on the north side + walkway onto the roof
+        add_stair_tower(bm, x - 2.7, y + LNG_TR + 1.2, LNG_TH, 5.4, 2.8, 5, 2, 3, 3.6)
+        add_bbox(bm, x - 0.7, x + 0.7, y + 2.5, y + LNG_TR + 1.2, LNG_TH + 1.6, LNG_TH + 1.75, 2)
+        # in/out pipes running down the south side to the rack
+        for dx, r in ((-2.2, 0.45), (0.0, 0.55), (2.2, 0.35)):
+            pts = [(x + dx, y - 1, LNG_TH + 3.25), (x + dx, y - LNG_TR - 1.2, LNG_TH + 1.0),
+                   (x + dx, y - LNG_TR - 1.2, RACK_Z + 0.6), (x + dx, RACK_Y, RACK_Z + 0.6)]
+            add_sweep(bm, fillet(pts, 1.2), r, 12, 6)
+
+
+lsimple("LNG_TANKS", [LM['shell'], LM['band'], M['grating'], M['rail'], M['concrete'], M['steel_k'],
+                     M['insulation']], C_L, lng_tanks, eq="LNG_TANK")
+for i, (x, y) in enumerate(LNG_T):
+    llabel(f"LNG_TANK{i + 1}", f"LNG 저장탱크 #{i + 1}", (x, y, LNG_TH + 8), "LNG Storage Tank")
+
+
+def lng_spheres(bm):
+    for x, y in LNG_S:
+        add_sphere(bm, (x, y, LNG_SZ), LNG_SR, 0)
+        add_tube(bm, (x, y, LNG_SZ - 0.5), (x, y, LNG_SZ + 0.5), LNG_SR + 0.06, 48, 1)   # equator band
+        legs = []
+        for i in range(8):
+            a = 2 * pi * (i + 0.5) / 8
+            p = (x + (LNG_SR - 0.15) * cos(a), y + (LNG_SR - 0.15) * sin(a))
+            add_tube(bm, (*p, 0.14), (*p, LNG_SZ), 0.32, 10, 2)
+            add_bbox(bm, p[0] - 0.6, p[0] + 0.6, p[1] - 0.6, p[1] + 0.6, 0.14, 0.6, 4)
+            legs.append(p)
+        for i in range(8):                                                   # X bracing between legs
+            a, b = legs[i], legs[(i + 1) % 8]
+            add_bar(bm, (*a, 1.0), (*b, LNG_SZ - 3.5), 0.12, 2)
+            add_bar(bm, (*b, 1.0), (*a, LNG_SZ - 3.5), 0.12, 2)
+        zt = LNG_SZ + LNG_SR
+        add_tube(bm, (x, y, zt - 0.3), (x, y, zt + 0.1), 2.0, 24, 3)                     # top platform
+        add_rail(bm, [(x + 2.0 * cos(2 * pi * i / 12), y + 2.0 * sin(2 * pi * i / 12)) for i in range(12)],
+                 zt + 0.1, 3, closed=True)
+        add_tube(bm, (x - 0.8, y, zt + 0.1), (x - 0.8, y, zt + 1.4), 0.3, 10, 2)            # relief valves
+        add_tube(bm, (x + 0.8, y, zt + 0.1), (x + 0.8, y, zt + 1.0), 0.3, 10, 2)
+        # stair tower on the east side + bridge to the top platform
+        add_stair_tower(bm, x + LNG_SR + 1.0, y - 1.4, zt, 5.4, 2.8, 2, 3, 3, 3.4)
+        add_bbox(bm, x + 1.8, x + LNG_SR + 1.0, y - 0.6, y + 0.6, zt - 0.08, zt + 0.05, 3)
+        add_sweep(bm, fillet([(x - 0.5, y, LNG_SZ - LNG_SR), (x - 0.5, y, 2.5), (x - 9, y, 2.5),
+                              (x - 9, y, RACK_Z + 0.6), (x - 9, RACK_Y + 1.5, RACK_Z + 0.6),
+                              (JX + 2.5, RACK_Y + 1.5, RACK_Z + 0.6)], 1.0), 0.35, 12, 5)
+
+
+lsimple("LNG_SPHERES", [LM['shell'], LM['sband'], M['steel_k'], M['grating'], M['concrete'], M['insulation']],
+       C_L, lng_spheres, eq="LNG_SPHERE")
+llabel("LNG_SPHERE", "구형 저장탱크", (205, -26, 22), "Spherical Gas Holder")
+
+
+def lng_vaporizers(bm):
+    for x in (83.5, 91.5, 99.5, 107.5):                                       # open rack vaporizers (ORV)
+        add_bbox(bm, x - 3.2, x + 3.2, -55, -47.5, 0.14, 0.8, 1)                     # trough base
+        for i in range(9):                                                   # panel fins
+            xx = x - 2.6 + i * 0.65
+            add_bbox(bm, xx - 0.08, xx + 0.08, -54.4, -48.1, 0.8, 6.0, 0)
+        for y in (-54.6, -47.9):
+            for xx in (x - 3.0, x + 3.0):
+                add_bbox(bm, xx - 0.15, xx + 0.15, y - 0.15, y + 0.15, 0.8, 6.8, 2)
+        add_tube(bm, (x - 3.0, -51.25, 6.4), (x + 3.0, -51.25, 6.4), 0.4, 12, 3)     # gas outlet header
+        add_tube(bm, (x - 3.0, -54.7, 1.4), (x + 3.0, -54.7, 1.4), 0.32, 12, 3)      # LNG inlet header
+        add_tube(bm, (x, -51.25, 6.4), (x, -51.25, SEND_Z), 0.3, 10, 4)
+        add_sweep(bm, fillet([(x, -51.25, SEND_Z), (x, SEND_Y, SEND_Z)], 0.5), 0.3, 10, 4)
+    # BOG compressor knock-out drums / recondenser cluster (vertical vessels)
+    for x in (122.0, 126.0, 130.0, 134.0, 138.0):
+        for y in (-53.5, -49.0):
+            add_tube(bm, (x, y, 0.14), (x, y, 1.0), 1.6, 20, 1)
+            add_tube(bm, (x, y, 1.0), (x, y, 9.0), 1.4, 24, 5)
+            add_dome(bm, (x, y, 9.0), 1.4, 0.7, 24, 4, 5)
+            add_tube(bm, (x, y, 9.7), (x, y, 10.4), 0.18, 8, 3)
+    add_bbox(bm, 120, 140, -51.6, -50.9, 6.0, 6.15, 6)                          # walkway between rows
+    add_rail(bm, [(120, -51.6), (140, -51.6)], 6.15, 2)
+    add_rail(bm, [(120, -50.9), (140, -50.9)], 6.15, 2)
+    for x in (122.0, 130.0, 138.0):
+        add_sweep(bm, fillet([(x, -49.0, 8.0), (x, -47.0, 8.0), (x, RACK_Y, RACK_Z + 1.4)], 0.8), 0.28, 10, 3)
+
+
+lsimple("LNG_VAPORIZERS", [LM['orv'], M['concrete'], M['steel_k'], M['insulation'], M['p_fuel'], LM['shell'],
+                          M['grating']], C_L, lng_vaporizers, eq="LNG_VAP")
+llabel("LNG_VAP", "LNG 기화기 (ORV)", (95, -51, 10), "Open Rack Vaporizer")
+llabel("LNG_BOG", "BOG 처리설비", (130, -51, 13), "Boil-off Gas Drums")
+
+
+def lng_piperack(bm):
+    xs = linspace(78, 200, 21)
+    for x in xs:                                                             # E-W rack along y = RACK_Y
+        for y in (RACK_Y - 1.5, RACK_Y + 1.5):
+            add_bar(bm, (x, y, 0.1), (x, y, RACK_Z + 2.4), 0.3, 0)
+        add_bar(bm, (x, RACK_Y - 1.7, RACK_Z), (x, RACK_Y + 1.7, RACK_Z), 0.3, 0)
+        add_bar(bm, (x, RACK_Y - 1.7, RACK_Z + 2.0), (x, RACK_Y + 1.7, RACK_Z + 2.0), 0.25, 0)
+    for y in (RACK_Y - 1.5, RACK_Y + 1.5):
+        add_bar(bm, (xs[0], y, RACK_Z), (xs[-1], y, RACK_Z), 0.26, 0)
+    ys = linspace(RACK_Y - 1.5, -60.5, 4)                                    # N-S leg down to the jetty
+    for y in ys[1:]:
+        for x in (JX - 1.6, JX + 1.6):
+            add_bar(bm, (x, y, 0.1), (x, y, RACK_Z + 0.3), 0.3, 0)
+        add_bar(bm, (JX - 1.8, y, RACK_Z), (JX + 1.8, y, RACK_Z), 0.3, 0)
+    # pipes to the jetty: unloading lines (insulated), vapour return / service (green)
+    run = [(-1.0, 0.6, 1), (0.0, 0.45, 1), (1.0, 0.35, 3), (-0.3, 0.3, 3)]
+    for dy, r, mi in run:
+        z = RACK_Z + 0.3 + r
+        pts = [(80, RACK_Y + dy, z), (JX + dy, RACK_Y + dy, z), (JX + dy, -60.5, z), (JX + dy, -62, 2.2 + r),
+               (JX + dy, -85, 2.2 + r)]
+        add_sweep(bm, fillet(pts, 2.5), r, 14, mi)
+    # send-out gas collector (yellow) on the top tier over the vaporizers; FUEL_SUPPLY takes it to the plant
+    add_tube(bm, (80, SEND_Y, SEND_Z), (112, SEND_Y, SEND_Z), 0.35, 12, 2)
+
+
+lsimple("LNG_PIPERACK", [M['steel_k'], M['insulation'], M['p_fuel'], M['p_service']], C_L, lng_piperack,
+       eq="LNG_RACK")
+
+
+def lng_jetty(bm):
+    add_bbox(bm, J0 - 3, J0 + 3, -86, -58, 0.6, 1.2, 0)                       # trestle deck
+    for y in linspace(-84, -62, 5):
+        for x in (J0 - 2.4, J0 + 2.4):
+            add_tube(bm, (x, y, -12), (x, y, 0.6), 0.45, 10, 0)
+    add_rail(bm, [(J0 - 3, -58), (J0 - 3, -86)], 1.2, 2)
+    add_rail(bm, [(J0 + 3, -58), (J0 + 3, -86)], 1.2, 2)
+    add_bbox(bm, 86, 118, -94, -86, 0.4, 1.4, 0)                             # unloading platform
+    for x in linspace(88, 116, 5):
+        for y in (-92.5, -87.5):
+            add_tube(bm, (x, y, -12), (x, y, 0.4), 0.55, 10, 0)
+    add_rail(bm, [(86, -86), (86, -94), (118, -94), (118, -86)], 1.4, 2)
+    for x in (66.0, 78.0, 126.0, 138.0):                                     # mooring / breasting dolphins
+        add_bbox(bm, x - 2.5, x + 2.5, -93.5, -88.5, -3, 1.6, 0)
+        add_tube(bm, (x, -94.2, -1.5), (x, -94.2, 1.0), 0.9, 12, 4)             # fender
+        add_tube(bm, (x, -90.5, 1.6), (x, -90.5, 2.4), 0.35, 10, 3)             # bollard
+        xe = 86 if x < J0 else 118
+        add_bbox(bm, min(x, xe) + (2.5 if x < J0 else 0), max(x, xe) - (0 if x < J0 else 2.5),
+                 -91.5, -90.5, 1.2, 1.35, 1)                                    # catwalk
+    # loading arms (riser + inner boom + outer arm down to the ship manifold)
+    for x in MANIFOLD_X:
+        y0 = -91.0
+        add_tube(bm, (x, y0, 1.4), (x, y0, 11.0), 0.45, 12, 5)
+        add_tube(bm, (x, y0, 11.0), (x, y0 - 4.5, 16.0), 0.3, 10, 6)
+        add_tube(bm, (x, y0 - 4.5, 16.0), (x, -98.5, SHIP_D + 2.2), 0.28, 10, 6)
+        add_bbox(bm, x - 0.5, x + 0.5, y0 + 0.2, y0 + 1.6, 10.2, 11.6, 3)     # counterweight
+    add_stair_tower(bm, 88, -93.5, 6.0, 5.4, 2.8, 3, 1, 2, 3.0)               # gangway tower
+    add_platform(bm, 88, 93.4, -93.5, -90.7, 6.0, 1, 2, "sw")
+    bmesh.ops.translate(bm, vec=(DXJ, 0, 0), verts=bm.verts)
+
+
+lsimple("LNG_JETTY_STRUCT", [M['concrete'], M['grating'], M['rail'], M['steel_k'], M['rock'], M['steel'],
+                            LM['shell']], C_L, lng_jetty, eq="LNG_JETTY")
+llabel("LNG_JETTY", "LNG 하역부두", (JX, -90, 19), "Unloading Jetty / Loading Arms")
+
+
+def ship_hw(u, low=False):
+    """half beam at length fraction u (0 stern .. 1 stem); low=True for the finer underwater lines"""
+    f = 0.86 + 0.14 * u / 0.04 if u < 0.04 else 1.0
+    t0 = 0.70 if low else 0.80
+    if u > t0:
+        f *= max(0.0, 1 - ((u - t0) / (1 - t0)) ** 2) ** 0.5
+    return SHIP_B * max(f, 0.012)
+
+
+def ship_deck_z(u):
+    """main deck height incl. the sheer rising to the forecastle"""
+    return SHIP_D + BOW_RISE * max(0.0, (u - 0.8) / 0.2) ** 1.6
+
+
+def ship_xend(z):
+    """stem x at height z (raked stem)"""
+    zt = SHIP_D + BOW_RISE
+    return SHIP_X1 - SHIP_RAKE * (zt - z) / (zt - SHIP_KEEL)
+
+
+def ship_u(x, z=SHIP_D):
+    return (x - SHIP_X0) / (ship_xend(z) - SHIP_X0)
+
+
+def ship_side(x):
+    return ship_hw(min(1.0, max(0.0, ship_u(x))))
+
+
+def add_ellipsoid(bm, c, r, mi=0, u=20, v=10):
+    ret = bmesh.ops.create_uvsphere(bm, u_segments=u, v_segments=v, radius=1.0)
+    bmesh.ops.transform(bm, matrix=Matrix.Translation(Vector(c)) @ Matrix.Diagonal((*r, 1)), verts=ret['verts'])
+    _setmi(ret['verts'], mi, True)
+    for f in _faces(ret['verts']):
+        f.smooth = True
+
+
+GLYPHS = {  # strokes in a unit cell (u right, v up)
+    'L': [((0, 0), (0, 1)), ((0, 0), (0.85, 0))],
+    'N': [((0, 0), (0, 1)), ((1, 0), (1, 1)), ((0, 1), (1, 0))],
+    'G': [((1, 1), (0, 1)), ((0, 1), (0, 0)), ((0, 0), (1, 0)), ((1, 0), (1, 0.45)), ((1, 0.45), (0.5, 0.45))],
+}
+
+
+def lng_ship(bm):
+    Y, D, B = SHIP_Y, SHIP_D, SHIP_B
+    # ---- hull: rings along the length, raked stem, sheer, rounded bilge; red antifouling below z = 0.5
+    prof = [(1.0, None, False), (1.0, 0.5, False), (1.0, -2.5, False), (0.96, -4.5, True), (0.8, -5.6, True),
+            (0.45, SHIP_KEEL, True)]
+    prof = prof + [(-w, z, lo) for (w, z, lo) in reversed(prof)]
+    rings = []
+    N = 76
+    for i in range(N + 1):
+        u = i / N
+        ring = []
+        for w, z, lo in prof:
+            zz = ship_deck_z(u) if z is None else z
+            x = SHIP_X0 + u * (ship_xend(zz) - SHIP_X0)
+            ring.append(bm.verts.new((x, Y + w * ship_hw(u, lo), zz)))
+        rings.append(ring)
+    n = len(prof)
+    for a, b in zip(rings[:-1], rings[1:]):
+        for k in range(n - 1):
+            f = bm.faces.new((a[k], a[k + 1], b[k + 1], b[k]))
+            f.material_index = 0 if min(a[k].co.z, a[k + 1].co.z) >= 0.49 else 8
+            f.smooth = 0 < k < n - 2
+        f = bm.faces.new((a[0], b[0], b[-1], a[-1]))                            # main deck strip
+        f.material_index = 1
+    for r in (rings[0], rings[-1]):                                            # transom / stem caps
+        f = bm.faces.new(r)
+        f.material_index = 0
+    # forecastle bulwark (u > 0.8) on both sides
+    for side in (0, -1):
+        prev = None
+        for r in rings:
+            v = r[side]
+            u = (v.co.x - SHIP_X0) / (ship_xend(v.co.z) - SHIP_X0)
+            if u < 0.8:
+                continue
+            top = bm.verts.new(v.co + Vector((0, 0, 1.3)))
+            if prev:
+                f = bm.faces.new((prev[0], v, top, prev[1]))
+                f.material_index = 0
+            prev = (v, top)
+    add_ellipsoid(bm, (ship_xend(-4.0) - 2.5, Y, -4.0), (5.0, 1.6, 1.8), 8)    # bulbous bow
+    # deck edge rails, side deck piping, bollards
+    xs = linspace(SHIP_X0 + 0.5, SHIP_X0 + 0.8 * (SHIP_X1 - SHIP_X0) - 2, 40)
+    for s in (-1, 1):
+        add_rail(bm, [(x, Y + s * (ship_side(x) - 0.25)) for x in xs], D, 3)
+        for z, r in ((D + 0.5, 0.28), (D + 1.1, 0.2)):
+            add_tube(bm, (58, Y + s * (B - 1.6), z), (158, Y + s * (B - 1.6), z), r, 10, 3)
+        for x in (41.5, 43.0, 58.5, 98.0, 114.0, 160.0, 163.0):
+            add_tube(bm, (x, Y + s * (ship_side(x) - 0.9), D), (x, Y + s * (ship_side(x) - 0.9), D + 0.7), 0.25, 8, 4)
+    # ---- Moss cargo tanks: skirt + hemispherical cover, dome turret, vent mast, ladder
+    for cx in SHIP_TANKS:
+        R, zc = SHIP_COVER_R, D + SHIP_COVER_Z
+        top = zc + R
+        add_tube(bm, (cx, Y, D), (cx, Y, zc), R, 56, 2)
+        add_dome(bm, (cx, Y, zc), R, R, 56, 14, 2)
+        add_tube(bm, (cx, Y, zc - 0.15), (cx, Y, zc + 0.15), R + 0.08, 56, 3)
+        add_tube(bm, (cx, Y, D), (cx, Y, D + 0.4), R + 0.25, 56, 3)
+        add_tube(bm, (cx, Y, top - 0.5), (cx, Y, top + 1.3), 2.2, 24, 3)              # dome turret
+        add_tube(bm, (cx, Y, top + 1.3), (cx, Y, top + 1.5), 2.6, 24, 5)
+        add_rail(bm, [(cx + 2.6 * cos(2 * pi * i / 12), Y + 2.6 * sin(2 * pi * i / 12)) for i in range(12)],
+                 top + 1.5, 3, closed=True)
+        add_tube(bm, (cx - 1.4, Y - 1.2, top + 1.5), (cx - 1.4, Y - 1.2, top + 8.0), 0.2, 10, 3)   # vent mast
+        add_tube(bm, (cx - 1.4, Y - 1.2, top + 8.0), (cx - 1.4, Y - 1.2, top + 8.6), 0.35, 10, 4)
+        for dx in (-0.8, 0.8):                                                   # liquid / vapour lines to trunk
+            add_sweep(bm, fillet([(cx + dx, Y + 1.5, top + 1.5), (cx + dx, Y + 1.5, SHIP_TRUNK_Z + 0.5),
+                                  (cx + dx, Y + SHIP_TRUNK_Y, SHIP_TRUNK_Z + 0.5)], 0.5), 0.18, 8, 3)
+        # ladder up the starboard side of the cover (plane x = cx - 3)
+        rr, xl = (R * R - 9) ** 0.5 + 0.3, cx - 3.0
+        arc = [(Y - rr * cos(a), zc + rr * sin(a)) for a in [radians(5 * i) for i in range(17)]]
+        arc = [(Y - R - 0.3, D)] + [(Y - R - 0.3, zc)] + arc
+        for s in (-0.4, 0.4):
+            for (y0, z0), (y1, z1) in zip(arc[:-1], arc[1:]):
+                add_bar(bm, (xl + s, y0, z0), (xl + s, y1, z1), 0.08, 3)
+        for (y0, z0) in arc[1::1]:
+            add_bar(bm, (xl - 0.4, y0, z0), (xl + 0.4, y0, z0), 0.05, 3)
+    # ---- trunk deck over the tank tops + A-frame supports
+    tx0, tx1 = SHIP_TANKS[0] - 11, SHIP_TANKS[-1] + 11
+    ty, tz = Y + SHIP_TRUNK_Y, SHIP_TRUNK_Z
+    add_bbox(bm, tx0, tx1, ty - 1.1, ty + 1.1, tz - 0.15, tz, 5)
+    add_rail(bm, [(tx0, ty - 1.1), (tx1, ty - 1.1)], tz, 3)
+    add_rail(bm, [(tx0, ty + 1.1), (tx1, ty + 1.1)], tz, 3)
+    add_tube(bm, (tx0, ty + 1.6, tz + 0.5), (tx1, ty + 1.6, tz + 0.5), 0.4, 12, 3)
+    add_tube(bm, (tx0, ty + 2.4, tz + 0.4), (tx1, ty + 2.4, tz + 0.4), 0.28, 10, 3)
+    gaps = [tx0] + [(a + b) / 2 for a, b in zip(SHIP_TANKS[:-1], SHIP_TANKS[1:])] + [tx1]
+    for x in gaps:
+        for s in (-1, 1):
+            add_bar(bm, (x, ty + s * 4.5, D), (x, ty + s * 0.9, tz - 0.2), 0.35, 4)
+        add_bar(bm, (x, ty - 2.7, (D + tz) / 2), (x, ty + 2.7, (D + tz) / 2), 0.25, 4)
+        add_bar(bm, (x, ty - 1.2, tz - 0.25), (x, ty + 2.8, tz - 0.25), 0.3, 4)
+    # ---- cargo manifold amidships (both sides) + hose crane
+    for x in MANIFOLD_X:
+        add_tube(bm, (x, Y - B + 0.6, D + 2.2), (x, Y + B - 0.6, D + 2.2), 0.3, 10, 3)
+        for s in (-1, 1):
+            add_tube(bm, (x, Y + s * (B - 0.6), D + 2.2), (x, Y + s * (B - 0.25), D + 2.2), 0.42, 12, 4)  # flange
+        add_tube(bm, (x, Y, D), (x, Y, D + 2.2), 0.25, 8, 3)
+    mx0, mx1 = MANIFOLD_X[0] - 1.5, MANIFOLD_X[-1] + 1.5
+    for s in (-1, 1):
+        add_platform(bm, mx0, mx1, *sorted((Y + s * 6.0, Y + s * (B - 0.4))), D + 1.2, 5, 3,
+                     "n" if s > 0 else "s")
+    add_tube(bm, ((mx0 + mx1) / 2, Y, D), ((mx0 + mx1) / 2, Y, D + 6.5), 0.5, 12, 2)            # hose crane
+    add_bar(bm, ((mx0 + mx1) / 2, Y, D + 6.5), ((mx0 + mx1) / 2 + 2, Y + 9, D + 9.5), 0.35, 2)
+    # ---- aft accommodation (5 decks) + bridge with wings + radar mast + funnel
+    ax0, ax1, aw = 44.0, 56.0, 8.5
+    add_bbox(bm, ax0, ax1, Y - aw, Y + aw, D, D + 14, 2)
+    for i in range(1, 5):
+        z = D + i * 2.8
+        add_bbox(bm, ax0 - 0.2, ax1 + 0.25, Y - aw - 0.2, Y + aw + 0.2, z - 0.1, z + 0.12, 3)
+    for i in range(5):
+        z = D + i * 2.8 + 1.1
+        add_bbox(bm, ax1, ax1 + 0.06, Y - aw + 0.8, Y + aw - 0.8, z, z + 1.0, 6)
+        for s in (-1, 1):
+            add_bbox(bm, ax0 + 0.8, ax1 - 0.8, Y + s * aw - 0.03, Y + s * aw + 0.03, z, z + 1.0, 6)
+    add_bbox(bm, 47, ax1 + 0.5, Y - aw, Y + aw, D + 14, D + 16.8, 2)                          # wheelhouse
+    for s in (-1, 1):                                                                       # bridge wings
+        add_bbox(bm, 53, ax1 + 0.5, *sorted((Y + s * aw, Y + s * (B + 1.2))), D + 14.4, D + 16.8, 2)
+        add_bbox(bm, 53.5, 55.5, *sorted((Y + s * aw, Y + s * (B + 1.0))), D + 13.6, D + 14.4, 3)
+    add_bbox(bm, ax1 + 0.5, ax1 + 0.56, Y - B - 1.0, Y + B + 1.0, D + 15.0, D + 16.4, 6)     # bridge windows
+    add_bbox(bm, 46.6, ax1 + 0.9, Y - B - 1.4, Y + B + 1.4, D + 16.8, D + 17.1, 3)
+    add_rail(bm, [(46.6, Y - B - 1.4), (ax1 + 0.9, Y - B - 1.4), (ax1 + 0.9, Y + B + 1.4), (46.6, Y + B + 1.4)],
+             D + 17.1, 3, closed=True)
+    for dy in (-1.2, 1.2):                                                                  # radar mast
+        add_bar(bm, (51.5, Y + dy, D + 17.1), (51.5, Y + dy * 0.4, D + 24), 0.22, 4)
+    add_bar(bm, (51.5, Y - 3.5, D + 22.5), (51.5, Y + 3.5, D + 22.5), 0.15, 4)
+    add_bbox(bm, 51.1, 51.9, Y - 2.6, Y + 2.6, D + 20.3, D + 20.6, 4)                         # radar scanners
+    add_bbox(bm, 51.1, 51.9, Y - 2.0, Y + 2.0, D + 24.0, D + 24.3, 4)
+    add_tube(bm, (51.5, Y, D + 24.3), (51.5, Y, D + 27), 0.08, 6, 4)
+    add_bbox(bm, 44.4, 48.8, Y - 2.6, Y + 2.6, D + 14, D + 22, 2)                             # funnel
+    add_bbox(bm, 44.35, 48.85, Y - 2.65, Y + 2.65, D + 18.6, D + 20.2, 9)
+    add_bbox(bm, 44.3, 48.9, Y - 2.7, Y + 2.7, D + 21.5, D + 22.1, 7)
+    for dy in (-1.0, 1.0):
+        add_tube(bm, (46.2, Y + dy, D + 22.1), (46.2, Y + dy, D + 23.4), 0.4, 12, 4)
+    for s in (-1, 1):                                                                       # lifeboats + davits
+        add_ellipsoid(bm, (50, Y + s * (aw + 1.4), D + 6.4), (3.2, 1.1, 1.0), 10)
+        add_bbox(bm, 47.5, 52.5, *sorted((Y + s * (aw + 0.9), Y + s * (aw + 1.9))), D + 7.3, D + 7.6, 2)
+        for x in (47.5, 52.5):
+            add_bar(bm, (x, Y + s * aw, D + 5.6), (x, Y + s * (aw + 1.4), D + 7.8), 0.2, 3)
+        add_tube(bm, (57.0, Y + s * 9.4, D), (57.0, Y + s * 9.4, D + 4.5), 0.35, 10, 2)        # provision cranes
+        add_bar(bm, (57.0, Y + s * 9.4, D + 4.5), (61.0, Y + s * 9.0, D + 7.0), 0.2, 2)
+        add_tube(bm, (42.0, Y + s * 4.5, D + 0.8), (42.0, Y + s * 2.5, D + 0.8), 0.6, 12, 4)    # aft mooring winches
+    # ---- forecastle: foremast, windlasses, mooring winches, anchors
+    def dz(x):
+        return ship_deck_z(min(1.0, ship_u(x)))
+    fx = SHIP_X1 - 9
+    add_tube(bm, (fx, Y, dz(fx)), (fx, Y, dz(fx) + 10), 0.3, 10, 3)
+    add_tube(bm, (fx, Y, dz(fx) + 10), (fx, Y, dz(fx) + 10.6), 0.45, 10, 4)
+    for s in (-1, 1):
+        x = SHIP_X1 - 13
+        add_bbox(bm, x - 1.0, x + 1.0, *sorted((Y + s * 2.0, Y + s * 4.2)), dz(x), dz(x) + 0.6, 4)
+        add_tube(bm, (x, Y + s * 2.0, dz(x) + 1.0), (x, Y + s * 4.2, dz(x) + 1.0), 0.7, 14, 3)    # windlass
+        add_tube(bm, (x + 1.0, Y + s * 3.1, dz(x) + 0.4), (x + 5.0, Y + s * (ship_side(x + 5) - 0.6),
+                                                          dz(x + 5) + 0.3), 0.25, 8, 4)          # chain pipe
+        for x2 in (164.0, 168.0):
+            add_tube(bm, (x2, Y + s * 3.0, D + 0.9), (x2, Y + s * 5.4, D + 0.9), 0.65, 12, 4)    # mooring winches
+        xa = SHIP_X1 - 9
+        za = SHIP_D - 1.6
+        wa = ship_hw(min(1.0, ship_u(xa, za)))
+        add_tube(bm, (xa, Y + s * (wa - 0.4), za), (xa, Y + s * (wa + 0.12), za), 0.75, 14, 4)  # hawse pipe
+    # ---- "LNG" on both sides, reading correctly from each side
+    gw, gh, gap, th = 2.8, 4.0, 1.3, 0.55
+    total = 3 * gw + 2 * gap
+    for s, dirx in ((-1, 1), (1, -1)):
+        yy = Y + s * (B + 0.05)
+        for gi, ch in enumerate("LNG"):
+            u0 = -total / 2 + gi * (gw + gap)
+            for (a, b) in GLYPHS[ch]:
+                p0 = Vector((SHIP_LOGO_X + dirx * (u0 + a[0] * gw), yy, 1.3 + a[1] * gh))
+                p1 = Vector((SHIP_LOGO_X + dirx * (u0 + b[0] * gw), yy, 1.3 + b[1] * gh))
+                d = (p1 - p0).normalized() * th / 2
+                add_bar(bm, p0 - d, p1 + d, th, 2)
+    bmesh.ops.translate(bm, vec=(DXJ, 0, 0), verts=bm.verts)
+
+
+lsimple("LNG_SHIP", [LM['hull'], LM['deck'], LM['shell'], M['steel'], M['steel_d'], M['grating'], M['window'],
+                     LM['funnel'], LM['antifoul'], LM['fband'], LM['lifeboat']], C_L, lng_ship, eq="LNG_SHIP")
+llabel("LNG_SHIP", "LNG 운반선", (JX + 18, SHIP_Y, 26), "LNG Carrier (Moss type)")
+
+# ======================================================== fuel gas supply ==
+# LNG send-out collector -> sleepers along y = -9 -> fuel gas skid (east of the N-S road)
+# -> pipe bridge over the E-W road -> main pipe rack (y = 12.2 slot) -> x = -124 -> GT branches
+FSX0, FSX1, FSY = 36.0, 50.0, -9.0          # skid inlet (east) / outlet (west) on y = FSY
+FZ, HZ, HY = 1.4, 6.45, 12.2                # sleeper height, rack tier height, rack slot
+SEND_X = 80 + LDX                           # west end of the send-out collector
+DROP_X = SEND_X - 5                         # supply drops off the LNG rack here
+BRIDGE_X = 32.0
+FUEL_SUPPLY = [(SEND_X + 2, SEND_Y, SEND_Z), (DROP_X, SEND_Y, SEND_Z), (DROP_X, SEND_Y, FZ), (DROP_X, FSY, FZ),
+               (FSX1 + 0.5, FSY, FZ)]
+FUEL_HEADER = [(FSX0 - 0.5, FSY, FZ), (BRIDGE_X, FSY, FZ), (BRIDGE_X, FSY, HZ), (BRIDGE_X, HY, HZ), (-126.5, HY, HZ),
+               (-126.5, HY, FZ), (-126.5, 15, FZ), (-124, 15, FZ), (-124, 46.5, FZ)]
+pipe("FUEL_SUPPLY", FUEL_SUPPLY, 0.35, M['p_fuel'], C_P, eq="FUEL", rad=1.2)
+pipe("FUEL_HEADER", FUEL_HEADER, 0.3, M['p_fuel'], C_P, eq="FUEL", rad=1.0)
+
+
+def fuel_skid(bm):
+    x0, x1, y = FSX0, FSX1, FSY
+    add_bbox(bm, x0 - 1, x1 + 1, y - 4, y + 4, 0, 0.4, 1)                               # skid base
+    for yy in (y - 1.5, y + 1.5):                                                       # 2 parallel metering runs
+        add_tube(bm, (x0 + 1, yy, FZ), (x1 - 1, yy, FZ), 0.35, 12, 0)
+    for xx in (x0 + 1, x1 - 1):                                                         # inlet / outlet headers
+        add_tube(bm, (xx, y - 1.9, FZ), (xx, y + 1.9, FZ), 0.4, 12, 0)
+    add_tube(bm, (x1 - 1, y, FZ), (x1 + 0.6, y, FZ), 0.38, 12, 0)
+    add_tube(bm, (x0 - 0.6, y, FZ), (x0 + 1, y, FZ), 0.34, 12, 0)
+    for yy in (y - 1.5, y + 1.5):
+        add_tube(bm, (x1 - 4, yy, 0.4), (x1 - 4, yy, 3.6), 0.85, 20, 2)                  # filter separators
+        add_dome(bm, (x1 - 4, yy, 3.6), 0.85, 0.4, 20, 3, 2)
+        add_bbox(bm, x0 + 6.4, x0 + 7.6, yy - 0.55, yy + 0.55, FZ - 0.5, FZ + 0.6, 3)    # ultrasonic meters
+        add_tube(bm, (x0 + 3.5, yy, FZ), (x0 + 3.5, yy, FZ + 1.3), 0.15, 8, 0)          # pressure regulators
+        add_bbox(bm, x0 + 3.1, x0 + 3.9, yy - 0.4, yy + 0.4, FZ + 1.3, FZ + 1.9, 3)
+    for xx in (x0 - 0.5, x1 + 0.5):                                                     # canopy
+        for yy in (y - 3.6, y + 3.6):
+            add_bar(bm, (xx, yy, 0.4), (xx, yy, 4.8), 0.2, 1)
+    add_bbox(bm, x0 - 1, x1 + 1, y - 4, y + 4, 4.8, 5.0, 4)
+
+
+simple("FUEL_SKID", [M['p_fuel'], M['frame'], M['steel'], M['steel_d'], M['roof']], C_A, fuel_skid, eq="FUEL")
+label("FUEL", "연료가스 공급설비", ((FSX0 + FSX1) / 2, FSY, 8), "Fuel Gas Skid")
+
+
+def fuel_supports(bm):
+    for x in range(int(FSX1) + 4, int(DROP_X) - 1, 8):                                  # sleepers along y = FSY
+        add_bbox(bm, x - 0.3, x + 0.3, FSY - 1.0, FSY + 1.0, 0, FZ - 0.35, 1)
+    for y in range(int(SEND_Y) + 4, int(FSY) - 1, 8):                                   # ... and along x = DROP_X
+        add_bbox(bm, DROP_X - 1.0, DROP_X + 1.0, y - 0.3, y + 0.3, 0, FZ - 0.35, 1)
+    for y in (FSY + 3.0, -0.8, 10.0):                                                   # pipe bridge over the road
+        for dx in (-0.9, 0.9):
+            add_bar(bm, (BRIDGE_X + dx, y, 0), (BRIDGE_X + dx, y, HZ - 0.3), 0.3, 0)
+            add_bbox(bm, BRIDGE_X + dx - 0.4, BRIDGE_X + dx + 0.4, y - 0.4, y + 0.4, 0, 0.3, 1)
+        add_bar(bm, (BRIDGE_X - 1.2, y, HZ - 0.45), (BRIDGE_X + 1.2, y, HZ - 0.45), 0.3, 0)
+    for dx in (-0.9, 0.9):
+        add_bar(bm, (BRIDGE_X + dx, -0.8, HZ - 0.45), (BRIDGE_X + dx, 10.0, HZ - 0.45), 0.25, 0)
+        add_bar(bm, (BRIDGE_X + dx, -0.8, HZ - 2.5), (BRIDGE_X + dx, 10.0, HZ - 0.45), 0.12, 0)
+    for x in (27.0, 21.0, 8.0, 2.0, -4.0):                                              # T-posts to the main rack
+        add_bar(bm, (x, HY, 0), (x, HY, HZ - 0.3), 0.3, 0)
+        add_bbox(bm, x - 0.4, x + 0.4, HY - 0.4, HY + 0.4, 0, 0.3, 1)
+        add_bar(bm, (x, HY - 0.9, HZ - 0.45), (x, HY + 0.9, HZ - 0.45), 0.3, 0)
+    add_bar(bm, (BRIDGE_X - 0.9, HY, HZ - 0.45), (27.0, HY, HZ - 0.45), 0.2, 0)
+
+
+simple("FUEL_PIPERACK", [M['steel_k'], M['concrete']], C_P, fuel_supports, eq="FUEL")
 
 # ============================================================== DETAIL =====
 C_D = mkcol("CCPP_Detail")
@@ -1603,7 +2134,7 @@ def piperack(bm):
         for y in (y0, y1):
             add_bar(bm, (xs[i], y, 0.3), (xs[i + 1], y, 6.0), 0.14, 0)
     lines = [  # (y, tier z, radius, mi)
-        (9.7, 6.0, 0.45, 1), (10.6, 6.0, 0.35, 2), (11.4, 6.0, 0.3, 3), (12.2, 6.0, 0.25, 4),
+        (9.7, 6.0, 0.45, 1), (10.6, 6.0, 0.35, 2), (11.4, 6.0, 0.3, 3),   # y 12.2 slot: FUEL_HEADER
         (9.8, 8.8, 0.3, 5), (10.5, 8.8, 0.22, 1), (11.1, 8.8, 0.22, 3)]
     for y, z, r, mi in lines:
         add_tube(bm, (xs[0] - 1, y, z + 0.15 + r), (xs[-1] + 1, y, z + 0.15 + r), r, 14, mi)
@@ -1620,11 +2151,11 @@ def site(bm):
         add_bbox(bm, x0, x1, y0, y1, 0, 0.1, 0)
     # curbs (mi 1)
     for y in (1.85, 8.15, 83.85, 90.15):
-        add_bbox(bm, -210, 130, y - 0.15, y + 0.15, 0, 0.18, 1)
+        add_bbox(bm, -210, 390, y - 0.15, y + 0.15, 0, 0.18, 1)
     for x in (10.85, 17.15):
         add_bbox(bm, x - 0.15, x + 0.15, -46, 150, 0, 0.18, 1)
     # lane markings (mi 2)
-    for x in range(-206, 128, 8):
+    for x in range(-206, 388, 8):
         add_bbox(bm, x, x + 4, 4.93, 5.07, 0.06, 0.075, 2)
         add_bbox(bm, x, x + 4, 86.93, 87.07, 0.06, 0.075, 2)
     for y in range(-44, 148, 8):
@@ -1639,7 +2170,7 @@ def site(bm):
         add_tube(bm, (x, y, 0), (x, y, 9), 0.12, 8, 3)
         add_bar(bm, (x, y, 9), (x + dx * 1.8, y + dy * 1.8, 9.2), 0.1, 3)
         add_bbox(bm, x + dx * 1.8 - 0.35, x + dx * 1.8 + 0.35, y + dy * 1.8 - 0.2, y + dy * 1.8 + 0.2, 8.9, 9.15, 4)
-    for x in range(-200, 125, 30):
+    for x in range(-200, 385, 30):
         light(x, 8.8, 0, -1)
         light(x, 83.2, 0, 1)
     for y in range(-40, 145, 30):
@@ -1712,8 +2243,9 @@ for k, Y in TRAINS:
         flow(f"air{k}{lane}", "air", [(-95, Y + s * 10, 22), (-95, Y + s * 6.5, 22), (-97.5, Y + s * 1.5, 17),
                                       (-97.5, Y + s * 1.5, 9), (-97.8, Y, AX + 2.0 * s), (-96, Y, AX + 1.75 * s),
                                       (-80.5, Y, AX + 1.6 * s), (-79.5, Y, AX + 2.6 * s)], 1.2, event="air")
-    flow(f"fuel{k}", "fuel", [(-136, 0, 1.4), (-124, 0, 1.4), (-124, Y - 7, 1.4), (-77.5, Y - 7, 1.4),
-                              (-77.5, Y - 7, AX), (-77.5, Y - 3.0, AX)], 1.0)
+    # LNG send-out -> fuel gas skid -> pipe bridge -> main rack -> GT combustor
+    flow(f"fuel{k}", "fuel", FUEL_SUPPLY + FUEL_HEADER[:-1] + [(-124, Y - 7, 1.4), (-77.5, Y - 7, 1.4),
+                                                                (-77.5, Y - 7, AX), (-77.5, Y - 3.0, AX)], 1.0)
     for i, s in enumerate((-1, 0, 1)):
         flow(f"exh{k}_{i}", "exhaust",
              [(-76, Y, AX + 2.0), (-68, Y + s * 1.5, AX + 0.8 * s), (-58, Y + s * 2.2, AX + 1.6 * s),

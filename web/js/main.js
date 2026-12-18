@@ -100,7 +100,7 @@ const LAYERS = [
   ['equip', '설비', 'Equipment'], ['struct', '구조', 'Structural'], ['arch', '건축', 'Architectural'],
   ['elec', '전기', 'Electrical'], ['inst', '계장', 'Instrumentation'], ['pipe', '배관', 'Piping'], ['valve', '밸브', 'Valves'],
 ];
-const SITE_ALWAYS = /^(LAND|ROADS|SEA|SEABED|SEAWALL|SITE_DETAIL|INTAKE_WATER|OUTFALL_WATER|WARM_PLUME)$/;
+const SITE_ALWAYS = /^(LAND|ROADS|SEA|SEABED|SEAWALL|SITE_DETAIL|LNG_YARD|INTAKE_WATER|OUTFALL_WATER|WARM_PLUME)$/;
 function layerOf(name, role) {
   if (SITE_ALWAYS.test(name)) return null;                                     // ground / water: always shown
   if (/^CALLOUT_/.test(name)) return 'inst';
@@ -661,7 +661,7 @@ class FlameFX {
 // soft puffs billowing from each stack lip: rise fast, slow down, swell, drift downwind and fade
 class StackSmoke {
   constructor(tops) {
-    this.tops = tops; this.PER = 220; const N = this.N = tops.length * this.PER;
+    this.tops = tops; this.PER = 660; const N = this.N = tops.length * this.PER;   // 3x the old 220: same density over a 3x longer plume
     const geo = new THREE.BufferGeometry();
     this.pos = new Float32Array(N * 3); this.size = new Float32Array(N); this.alpha = new Float32Array(N);
     this.rot = new Float32Array(N); this.shade = new Float32Array(N);
@@ -693,11 +693,11 @@ class StackSmoke {
     const top = this.tops[Math.floor(i / this.PER)], a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * 1.4;
     o.x = top.x + Math.cos(a) * r; o.y = top.y + 2.2; o.z = top.z + Math.sin(a) * r;
     o.vx = Math.cos(a) * 0.5; o.vy = 6 + Math.random() * 3; o.vz = Math.sin(a) * 0.5;
-    o.life = 6 + Math.random() * 4; o.age = 0;
+    o.life = 18 + Math.random() * 12; o.age = 0;                                  // 3x the old 6-10 s: plume travels ~3x farther
     o.s0 = 6.5 + Math.random() * 2.5; o.grow = 1.0 + Math.random() * 0.8;
     o.rot = Math.random() * 6.28; o.vr = (Math.random() - 0.5) * 0.5;
     o.shade = 0.62 + Math.random() * 0.22;
-    if (random) { const t = Math.random() * o.life; for (let k = 0; k < 10; k++) this.step(o, t / 10); }
+    if (random) { const t = Math.random() * o.life; for (let k = 0; k < 30; k++) this.step(o, t / 30); }
     return o;
   }
   step(o, dt) {
@@ -717,7 +717,7 @@ class StackSmoke {
       if (o.age > o.life) this.spawn(o, i, false);
       const u = o.age / o.life;
       o.d = (o.x - cam.x) ** 2 + (o.y - cam.y) ** 2 + (o.z - cam.z) ** 2;
-      o.sz = o.s0 + o.grow * o.age * (1 + o.age * 0.05);
+      o.sz = o.s0 + o.grow * o.age * (1 + o.age * 0.015);                           // gentler spread over the longer life
       o.a = k * 0.85 * Math.min(1, o.age / 0.2) * Math.pow(1 - u, 1.6);
     }
     this.order.sort((a, b) => this.ps[b].d - this.ps[a].d);                                  // back to front
@@ -806,6 +806,72 @@ class BuriedXRay {
   }
 }
 
+// ======================================================== animated water ==
+// Sea / intake / outfall water are flat boxes, so waves are drawn by bending the shading normal (no vertex
+// displacement): 3 swells + 2 drifting noise octaves, advected by an optional current (flow, m/s in x/z).
+// Sea only: foam along the coast line and around the moored LNG carrier's hull.
+const waterTime = { value: 0 };
+const WATER_GLSL = `
+  varying vec3 vWPos;
+  uniform float uTime, uStrength, uFoam, uCoastZ; uniform vec2 uFlow; uniform vec4 uShip;
+  float wHash(vec2 p) {                                              // sin-free hash: stable at large world coords
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z);
+  }
+  float wNoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(wHash(i), wHash(i + vec2(1.0, 0.0)), u.x), mix(wHash(i + vec2(0.0, 1.0)), wHash(i + vec2(1.0, 1.0)), u.x), u.y);
+  }
+  float wHeight(vec2 p) {
+    float t = uTime;
+    vec2 q = p - uFlow * t;                                            // ripples drift with the current
+    float h = sin(dot(p, vec2(0.08, 0.05)) + t * 0.9) * 0.5            // long swells (~50-70 m)
+            + sin(dot(p, vec2(-0.05, 0.11)) + t * 1.3) * 0.35
+            + sin(dot(p, vec2(0.17, -0.07)) + t * 1.9) * 0.2;
+    h += (wNoise(q * 0.18 + vec2(t * 0.12, t * 0.07)) - 0.5) * 0.9;    // choppy ripples (~5 m)
+    h += (wNoise(q * 0.55 - vec2(t * 0.2, -t * 0.15)) - 0.5) * 0.35;   // fine ripples (~2 m)
+    return h;
+  }`;
+function addWaves(mat, { flow = [0, 0], strength = 0.6, foam = false } = {}) {
+  const U = {
+    uTime: waterTime, uFlow: { value: new THREE.Vector2(...flow) }, uStrength: { value: strength },
+    uFoam: { value: foam ? 1 : 0 }, uCoastZ: { value: 60.5 },          // sea wall line (three z); the sea lies at z > uCoastZ
+    uShip: { value: new THREE.Vector4(0, 0, 0, 0) },                    // hull centre xz + half extents xz
+  };
+  mat.userData.waves = U;
+  mat.customProgramCacheKey = () => 'water-waves';
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, U);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>\n${WATER_GLSL}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        vec2 wp = vWPos.xz; const float we = 0.5;
+        float wh = wHeight(wp);
+        vec2 wg = vec2(wHeight(wp + vec2(we, 0.0)) - wHeight(wp - vec2(we, 0.0)),
+                       wHeight(wp + vec2(0.0, we)) - wHeight(wp - vec2(0.0, we))) / (2.0 * we);
+        float wFade = 1.0 - 0.7 * smoothstep(150.0, 700.0, length(cameraPosition - vWPos));   // calm far away (no shimmer)
+        diffuseColor.rgb *= 0.82 + 0.36 * clamp(wh * 0.6 + 0.5, 0.0, 1.0);                      // lighter crests, darker troughs
+        float wFoam = 0.0;
+        if (uFoam > 0.5) {
+          float n = wNoise(wp * 0.35 + vec2(uTime * 0.3, 0.0)) * 0.6 + wNoise(wp * 1.1 - vec2(0.0, uTime * 0.4)) * 0.4;
+          float coast = (1.0 - smoothstep(uCoastZ + 0.3, uCoastZ + 6.0, vWPos.z)) * (0.6 + 0.4 * sin(uTime * 0.8 + vWPos.x * 0.05));
+          vec2 d = abs(wp - uShip.xy) - uShip.zw;
+          float sd = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+          float hull = uShip.z > 0.0 ? (1.0 - smoothstep(0.0, 2.5, sd)) * (0.7 + 0.3 * sin(uTime * 1.1 + vWPos.x * 0.2)) : 0.0;
+          float m = max(coast, hull);
+          wFoam = clamp(m * smoothstep(0.35, 0.75, n + 0.25 * m), 0.0, 1.0);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.94, 0.96), wFoam * 0.85);
+          diffuseColor.a = max(diffuseColor.a, wFoam);
+        }`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.9, wFoam);')
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        normal = normalize(mat3(viewMatrix) * normalize(vec3(-wg.x * uStrength * wFade, 1.0, -wg.y * uStrength * wFade)));`);
+  };
+  mat.needsUpdate = true;
+}
+
 // ========================================================= model loading ==
 const R = {
   shells: [], pipes: [], glass: [], land: [], sea: [], rotors: [], pickables: [], flows: [], labels: [], callouts: [],
@@ -813,7 +879,7 @@ const R = {
 };
 const TAME_MATS = { CC_Enclosure: ['#b7c0c8', 0.88, 0.05], CC_EnclosureRib: ['#a3adb7', 0.8, 0.15], CC_FilterHouse: ['#d6ccb4', 0.85, 0], CC_WeatherHood: ['#c9cfd4', 0.75, 0.2] };
 const BANK = { SH: '#ff6a4a', EV: '#ffa04a', EC: '#ffe07a', LP: '#9dffb0' };   // tint kept when white-hot
-const MAJOR_LABELS = new Set(['GT1', 'GT2', 'HRSG1', 'HRSG2', 'ST', 'CND', 'INTAKE', 'OUTFALL', 'MSH']);
+const MAJOR_LABELS = new Set(['GT1', 'GT2', 'HRSG1', 'HRSG2', 'ST', 'CND', 'INTAKE', 'OUTFALL', 'MSH', 'LNG_TANK1', 'LNG_TANK2', 'LNG_SHIP']);
 
 function eqOf(o) { while (o) { if (o.userData && o.userData.eq) return o.userData; o = o.parent; } return {}; }
 
@@ -851,9 +917,12 @@ async function load() {
     else if (role === 'shell') { own(); R.shells.push(o); }
     else if (role === 'pipe') { own(); R.pipes.push(o); }
     else if (role === 'land') { own(); R.land.push(o); }
-    else if (role === 'sea') { own().transparent = true; R.sea.push(o); }
+    else if (role === 'sea') {   // glossy sea mirrored the RoomEnvironment light panel as a bright blob: roughen + dim env
+      const m = own(); m.transparent = true; m.roughness = 0.5; m.envMapIntensity = 0.12; R.sea.push(o);
+      addWaves(m, { flow: [0.35, 0.05], foam: true }); }                      // slow long-shore current
     else if (role === 'plume') { const m = own(); m.transparent = true; m.depthWrite = false; R.plume = o; }
-    else if (role === 'warm_water') { own(); R.warm = o; }
+    else if (role === 'warm_water') { addWaves(own(), { flow: [0, 1.2], strength: 0.45 }); R.warm = o; }   // outfall: out to sea (+z)
+    else if (role === 'cold_water') addWaves(own(), { flow: [0, -1.0], strength: 0.45 });                // intake: in from the sea (-z)
     else if (role === 'cnd_tubes') R.tubes = o;
     else if (role === 'hotwell') R.hotwell = o;
     // near-white GT enclosures / filter houses: tone down and roughen so they stop glaring
@@ -896,6 +965,13 @@ async function load() {
     r.blur = makeBlur(name, def); R.fx.equip.add(r.blur);
   }
   R.buried = new BuriedXRay(model); R.fx.pipe.add(R.buried.group);
+  // hull foam: the moored carrier's waterline footprint (bridge wings overhang ~1.4 m past the hull)
+  const ship = model.getObjectByName('LNG_SHIP');
+  if (ship) {
+    const b = new THREE.Box3().setFromObject(ship);
+    R.sea.forEach((o) => o.material.userData.waves?.uShip.value.set((b.min.x + b.max.x) / 2, (b.min.z + b.max.z) / 2,
+      (b.max.x - b.min.x) / 2, (b.max.z - b.min.z) / 2 - 1.4));
+  }
   if (data.steam) { R.steam = new SteamFX(data.steam); R.fx.equip.add(R.steam.mesh); updateSteamScale(); }
   const stackTops = ['STACK1', 'STACK2'].map((n) => model.getObjectByName(n)).filter(Boolean).map((o) => {
     const b = new THREE.Box3().setFromObject(o), c = b.getCenter(new THREE.Vector3());
@@ -913,8 +989,10 @@ async function load() {
     obj.userData = { key: l.id, major: MAJOR_LABELS.has(l.id) };
     el.addEventListener('click', (e) => {
       e.stopPropagation();
-      showInfo(l.id === 'FW' ? 'BFP' : l.id);
-      flyTo(obj.position, 38);
+      const eq = l.id === 'FW' ? 'BFP' : l.id;
+      const objs = R.pickables.filter((o) => o.userData.eq === l.id && shown(o));
+      showInfo(eq, objs.length === 1 ? objs[0] : null);
+      focusOn(objs, obj.position);
     });
     scene.add(obj); R.labels.push(obj);
   }
@@ -990,9 +1068,24 @@ function flyTo(target, dist, from) {
   if (from) pos = new THREE.Vector3().fromArray(from);
   else {
     const dir = camera.position.clone().sub(controls.target).normalize();
+    if (dir.y < 0.3) { dir.y = 0.3; dir.normalize(); }     // keep a look-down angle: never skim along the ground
     pos = tgt.clone().addScaledVector(dir, dist);
   }
   fly = { t: 0, p0: camera.position.clone(), t0: controls.target.clone(), p1: pos, t1: tgt };
+}
+
+// click focus (labels and objects): frame the equipment from a distance that fits its size, never too close
+const FOCUS_MIN = 45, FOCUS_MAX = 220, FOCUS_LONG = 90;    // m; LONG = bounding radius treated as "long run" (pipes)
+const _fb = new THREE.Box3(), _fs = new THREE.Sphere();
+function focusDist(r) { return THREE.MathUtils.clamp(r * 2.4, FOCUS_MIN, FOCUS_MAX); }
+function focusOn(objs, fallback) {
+  _fb.makeEmpty();
+  objs.forEach((o) => _fb.expandByObject(o));
+  if (_fb.isEmpty()) { flyTo(fallback, focusDist(20)); return; }
+  _fb.getBoundingSphere(_fs);
+  // long pipe runs / spread-out groups: centre on the clicked point (or label) instead of the whole run
+  if (_fs.radius > FOCUS_LONG && fallback) flyTo(fallback, focusDist(25));
+  else flyTo(_fs.center, focusDist(_fs.radius));
 }
 
 const _tp = new THREE.Vector3(), _tt = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3();
@@ -1189,6 +1282,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   let node = hit.object;
   if (node.parent && node.parent.userData.eq === node.userData.eq && !node.parent.isScene) node = node.parent;
   showInfo(hit.object.userData.eq, node);
+  focusOn([node], hit.point);                             // same as clicking its label: fly there
 });
 
 // ========================================================== animation =====
@@ -1274,6 +1368,7 @@ function frame() {
   if (R.steam) { const st = R.rotors.find((r) => r.kind === 'st'); R.steam.update(dt, st ? st.w : 0); }
   if (R.smoke) R.smoke.update(dt, ev('exhaust'));
   if (R.buried) R.buried.update(time);
+  waterTime.value = time;
   // pulse the target outline; skip parts hidden by the layer filter
   outline.edgeStrength = 7 + 3 * Math.sin(time * 4);
   outline.enabled = outline.selectedObjects.some(shown);

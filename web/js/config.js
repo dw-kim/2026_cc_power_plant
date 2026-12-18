@@ -63,7 +63,7 @@ export const STATUS = [
 ];
 
 // camera shots: [position, target] (Blender coords)
-const CAM = {
+const CAM_RAW = {
   establish: [B(110, -250, 140), B(-50, -10, 0)],
   intake:    [B(-66, -105, 26), B(-100, -64, -3)],
   split:     [B(-62, -36.8, 3), B(-41, -21, -3)],
@@ -79,7 +79,16 @@ const CAM = {
   pit:       [B(-13, -19, 5), B(-25, -33, -8)],
   feed:      [B(8, -14, 18), B(-15, 14, 1)],
   final:     [B(150, -215, 160), B(-50, 0, 0)],
+  lng:       [B(355, -195, 90), B(250, -50, 6)],
 };
+// Close-up shots are pulled back along their view line (auto camera felt too close):
+// distance x CAM_ZOOM, but at least CAM_MIN m. Wide shots (>= CAM_WIDE m) are left as they are.
+const CAM_ZOOM = 1.5, CAM_MIN = 50, CAM_WIDE = 150;
+const CAM = Object.fromEntries(Object.entries(CAM_RAW).map(([k, [p, t]]) => {
+  const d = Math.hypot(...p.map((v, i) => v - t[i]));
+  const f = d >= CAM_WIDE ? 1 : Math.max(d * CAM_ZOOM, CAM_MIN) / d;
+  return [k, [p.map((v, i) => t[i] + (v - t[i]) * f), t]];
+}));
 
 export const STEPS = [
   // stage 1
@@ -131,7 +140,7 @@ export const STEP_FOCUS = [
   ['CND_SHELL', 'CND_FRONT', 'CND_TUBES', 'CND_WB_*'],                       // ③ 복수기 해수 채움 · 진공
   ['CW_DISCHARGE', 'OUTFALL_STRUCT'],                                        // ④ 방수로 배출
   ['GT#_AIRFILTER', 'GT#_CASING', 'GT#_ROTOR'],                              // ⑤ 공기 흡입 · 압축
-  ['GT#_CANS', 'FUEL_LINE#', 'FUEL_SKID'],                                   // ⑥ 점화 · 연소 (flames themselves stay un-outlined so their colour reads)
+  ['GT#_CANS', 'FUEL_LINE#', 'FUEL_HEADER', 'FUEL_SKID'],                    // ⑥ 점화 · 연소 (flames themselves stay un-outlined so their colour reads)
   ['GEN1', 'GEN1_AUX', 'GEN2', 'GEN2_AUX', 'BUS1', 'BUS2'],                  // ⑦ GT 회전 → 발전기 #1·#2
   ['HRSG#_INLETDUCT'],                                                       // ⑧ 배기가스 → HRSG
   ['HRSG#_SH', 'HRSG#_EV', 'HRSG#_EC', 'HRSG#_LP', 'HRSG#_DRUMS'],           // ⑨ HRSG 증기 생성
@@ -154,6 +163,7 @@ export const PRESETS = [
   { name: '스팀터빈', cam: CAM.st },
   { name: '복수기', cam: CAM.condenser },
   { name: '방수로', cam: CAM.outfall },
+  { name: 'LNG 기지', cam: CAM.lng },
 ];
 
 // ------------------------------------------------------------ HUD values ---
@@ -182,13 +192,13 @@ export const EFF_CC = 60.2;       // % combined cycle
 export const FLOW_STYLES = {
   air:        { colors: [[0, '#cfefff'], [1, '#ffffff']], size: 0.32, speed: 12, spacing: 1.3 },
   fuel:       { colors: [[0, '#ffe14a'], [1, '#ffb020']], size: 0.22, speed: 9, spacing: 0.9 },
-  exhaust:    { colors: [[0, '#ff4a12'], [0.3, '#ff9a3a'], [0.75, '#bfa58a'], [1, '#8f969c']], size: 0.55, speed: 15, spacing: 2.0, fadeEnd: 0.12, clipY: 47.5 },
+  exhaust:    { colors: [[0, '#ff4a12'], [0.3, '#ff9a3a'], [0.75, '#bfa58a'], [1, '#8f969c']], size: 0.55, speed: 15, spacing: 2, fadeEnd: 0.12, clipY: 47.5 },
   hrsg_water: { colors: [[0, '#6fd0ff'], [1, '#ffffff']], size: 0.26, speed: 6, spacing: 0.9 },
   steam:      { colors: [[0, '#ffffff'], [0.35, '#ff8080'], [1, '#ff4d5e']], size: 0.38, speed: 14, spacing: 1.1 },
   steam_st:   { colors: [[0, '#ff4d5e'], [0.6, '#ffc0c0'], [1, '#ffffff']], size: 0.36, speed: 10, spacing: 0.8 },
   elec:       { colors: [[0, '#fff36b'], [1, '#a8ff5a']], size: 0.2, speed: 40, spacing: 2.4 },
   cw_cold:    { colors: [[0, '#0a3a8c'], [1, '#1a6bff']], size: 0.48, speed: 8, spacing: 1.5 },
-  cw_tube:    { colors: [[0, '#1a6bff'], [0.2, '#1a6bff'], [0.85, '#8a3fd0'], [1, '#8a3fd0']], size: 0.16, speed: 6, spacing: 1.0, heat: 'cw_heat', cold: '#1a6bff' },
+  cw_tube:    { colors: [[0, '#1a6bff'], [0.2, '#1a6bff'], [0.85, '#8a3fd0'], [1, '#8a3fd0']], size: 0.16, speed: 6, spacing: 1, heat: 'cw_heat', cold: '#1a6bff' },
   cw_warm:    { colors: [[0, '#8a3fd0'], [0.6, '#c06aa0'], [1, '#ff9a5a']], size: 0.48, speed: 8, spacing: 1.5, heat: 'cw_heat', cold: '#1a6bff' },
   plume:      { colors: [[0, '#ff9a5a'], [1, '#8a5ad0']], size: 0.45, speed: 3, spacing: 2.4, fadeEnd: 0.4 },
   condensate: { colors: [[0, '#9be8ff'], [1, '#6fd0ff']], size: 0.26, speed: 4, spacing: 0.7 },
@@ -235,7 +245,7 @@ export const INFO = {
   CW_OUT_PIPE: { title: '순환수 배수관 (지하 매설)', body: '복수기를 통과해 데워진 해수를 방수로로 보내는 관로.' },
   OUTFALL: { title: '방수로 (Outfall)', body: '온배수(ΔT +8.5℃)를 취수구 반대편 바다로 방류합니다. 취수구로 재유입되지 않도록 멀리 배치합니다.' },
   TR:      { title: '주변압기 #N', body: '발전기 전압(약 20kV)을 송전 전압(345kV 등)으로 승압합니다.' },
-  FUEL:    { title: '연료가스 공급설비', body: 'LNG 기화가스를 감압·계량해 가스터빈 연소기로 공급합니다.' },
+  FUEL:    { title: '연료가스 공급설비', body: 'LNG 기지에서 기화된 천연가스를 받아 필터 분리기로 거르고, 계량·감압한 뒤 도로 위 파이프 브리지와 주 파이프랙을 따라 가스터빈 #1·#2 연소기로 공급합니다.' },
   TANK:    { title: '순수 저장탱크', body: '보충수로 사용하는 탈염 순수(Demineralized Water) 저장 탱크.' },
   WTP:     { title: '수처리동 (Water Treatment)', body: '해수·용수를 여과하고 이온교환으로 탈염해 발전용 순수(Pure Water)를 만드는 설비. 보일러 보충수로 쓰입니다.' },
   RACK:    { title: '파이프랙 (Pipe Rack)', body: '보조 증기, 소화수, 용수, 연료, 케이블 트레이 등 여러 배관을 한데 받치는 철골 구조물.' },
@@ -243,4 +253,11 @@ export const INFO = {
   gt_hall: { title: '가스터빈동 (A구역)', body: 'GTG #1, #2가 병렬 2열로 배치된 건물.' },
   st_hall: { title: '스팀터빈동 (B구역)', body: '2층 운전층에 STG, 지하 피트에 복수기가 있는 2층 구조 건물.' },
   tower:   { title: '송전탑', body: '승압된 전력을 계통으로 송전합니다.' },
+  LNG_TANK:   { title: 'LNG 저장탱크 #N', body: '-162℃ 액화천연가스를 저장하는 완전방호식(Full Containment) 탱크. 9% 니켈강 내조와 콘크리트 외조 사이를 단열재로 채우고, 지붕의 펌프 칼럼으로 LNG를 퍼 올립니다.' },
+  LNG_SPHERE: { title: '구형 저장탱크 (Spherical Holder)', body: '압력을 받는 가스를 저장하는 구형 탱크. 8개의 기둥과 X 브레이싱이 하중을 받칩니다. 증발가스(BOG)·가압가스 완충용.' },
+  LNG_VAP:    { title: 'LNG 기화기 (ORV)', body: 'Open Rack Vaporizer. 패널 위로 해수를 흘려 -162℃ LNG를 기체로 데웁니다. 기화된 천연가스는 노란 송출관으로 발전소 연료가스 설비에 공급됩니다.' },
+  LNG_BOG:    { title: 'BOG 처리설비', body: '탱크에서 자연 증발하는 가스(Boil-off Gas)를 모아 압축·재액화하는 녹아웃 드럼과 재응축기 군.' },
+  LNG_RACK:   { title: 'LNG 파이프랙', body: '하역부두 → 저장탱크(하역 배관, 보온), 탱크 → 기화기, 기화기 → 발전소(송출 가스) 배관을 받치는 철골 랙.' },
+  LNG_JETTY:  { title: 'LNG 하역부두 (Jetty)', body: '해상 트레슬로 연결된 하역 플랫폼. 로딩암 4기가 운반선 매니폴드와 연결되어 LNG를 받고, 증발가스는 운반선으로 되돌립니다. 양쪽 돌핀에 선박을 계류합니다.' },
+  LNG_SHIP:   { title: 'LNG 운반선 (Moss형)', body: '구형 독립 화물창 4개를 갖춘 LNG 운반선. 부두에 접안해 로딩암으로 화물을 하역합니다.' },
 };
