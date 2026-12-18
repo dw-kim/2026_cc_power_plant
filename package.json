@@ -1,0 +1,14 @@
+{
+  "name": "ccpp-3d-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "복합화력발전소 3D 공정 시뮬레이터 (Three.js + Blender)",
+  "scripts": {
+    "postinstall": "node scripts/vendor.js",
+    "dev": "node server.js",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "three": "^0.180.0"
+  }
+}

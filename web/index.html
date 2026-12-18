@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>복합화력발전소 3D 공정 시뮬레이터</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+  { "imports": {
+      "three": "./vendor/three/build/three.module.js",
+      "three/addons/": "./vendor/three/examples/jsm/"
+  } }
+  </script>
+</head>
+<body>
+  <div id="viewport"></div>
+
+  <!-- ① 상단 바 : 전체 계통 요약 -->
+  <header id="hudTop">
+    <div id="titleBlock" class="glass">
+      <div class="t1">MULTI-SHAFT CCPP (2-on-1) <span>|</span> SEAWATER COOLING</div>
+      <div class="t2">복합화력발전소 3D 공정 시뮬레이터 · 해수 냉각식</div>
+      <div id="status" class="badge">STANDBY</div>
+    </div>
+    <div id="kpi" class="glass">
+      <div class="kpi-item">
+        <div class="kpi-label">TOTAL NET OUTPUT <small>총 순출력</small></div>
+        <div class="kpi-value"><b id="kOut">0.0</b><span>MW</span></div>
+        <div class="gauge"><i id="gOut"></i></div>
+      </div>
+      <div class="kpi-item">
+        <div class="kpi-label">THERMAL EFFICIENCY <small>종합 열효율</small></div>
+        <div class="kpi-value"><b id="kEff">0.0</b><span>%</span></div>
+        <div class="gauge eff"><i id="gEff"></i></div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ② 좌측 패널 : 계통별 미니 카드 -->
+  <aside id="cards">
+    <section class="card" id="cardGT">
+      <h3><em>01</em>GAS TURBINE #1 &amp; #2 <small>가스터빈</small></h3>
+      <div class="kv"><span>Speed <small>회전수</small></span><b id="vGtRpm">0</b><u>RPM</u></div>
+      <div class="mini"><i id="bGtRpm"></i></div>
+      <div class="kv"><span>TIT <small>터빈 입구온도</small></span><b id="vTit">25</b><u>°C</u></div>
+      <div class="kv"><span>EGT <small>배기온도</small></span><b id="vEgt">25</b><u>°C</u></div>
+      <div class="mini hot"><i id="bEgt"></i></div>
+      <div class="kv"><span>GT Output <small>250 MW × 2</small></span><b id="vGtMW">0</b><u>MW</u></div>
+      <div class="mini"><i id="bGtMW"></i></div>
+    </section>
+    <section class="card" id="cardHRSG">
+      <h3><em>02</em>HRSG #1 &amp; #2 <small>배열회수보일러</small></h3>
+      <div class="drumrow">
+        <div class="drum"><div id="drumWater"></div><div class="zero"></div></div>
+        <div>
+          <div class="kv"><span>HP Drum Level <small>드럼 수위</small></span><b id="vDrum">-150</b><u>mm</u></div>
+          <div class="kv"><span>Main Steam <small>주증기 온도</small></span><b id="vMsT">25</b><u>°C</u></div>
+          <div class="kv"><span>&nbsp;<small>주증기 압력</small></span><b id="vMsP">1</b><u>bar</u></div>
+          <div class="mini steam"><i id="bMs"></i></div>
+        </div>
+      </div>
+    </section>
+    <section class="card" id="cardST">
+      <h3><em>03</em>STEAM TURBINE &amp; CONDENSER <small>스팀터빈·복수기</small></h3>
+      <div class="kv"><span>ST Speed <small>회전수</small></span><b id="vStRpm">0</b><u>RPM</u></div>
+      <div class="kv"><span>ST Output <small>출력</small></span><b id="vStMW">0</b><u>MW</u></div>
+      <div class="mini st"><i id="bStMW"></i></div>
+      <div class="kv"><span>Condenser Vacuum <small>복수기 진공</small></span><b id="vVac">0.000</b><u>MPa</u></div>
+      <div class="kv"><span>Seawater <small>취수 / 배수</small></span><b id="vSw">18.0 / 18.0</b><u>°C</u></div>
+      <div class="sw"><span class="in">IN</span><div class="swbar"><i id="bSw"></i></div><span class="out">OUT</span></div>
+      <div class="kv dt"><span>ΔT <small>온도 상승</small></span><b id="vDt">+0.0</b><u>°C</u></div>
+    </section>
+  </aside>
+
+  <!-- 우측 : 현재 단계 설명 + 단계 목록 -->
+  <aside id="side" class="glass">
+    <section id="nowCard">
+      <div id="nowPhase" class="chip">STAGE 1</div>
+      <h3 id="nowTitle">-</h3>
+      <div id="nowShot" class="shot"></div>
+      <p id="nowDesc"></p>
+    </section>
+    <section>
+      <h4>작동 순서</h4>
+      <div id="phaseList"></div>
+    </section>
+    <section>
+      <h4>흐름 범례</h4>
+      <div id="legend"></div>
+    </section>
+  </aside>
+
+  <div id="info" class="glass hidden">
+    <button id="infoClose" aria-label="닫기">×</button>
+    <h3 id="infoTitle"></h3>
+    <p id="infoBody"></p>
+  </div>
+
+  <!-- 하단 타임라인 -->
+  <footer id="timeline" class="glass">
+    <div class="row">
+      <button id="btnPlay" class="primary" title="재생/일시정지 (Space)">❚❚</button>
+      <button id="btnRestart" title="처음부터">↺</button>
+      <div id="track">
+        <div id="bands"></div>
+        <input id="slider" type="range" min="0" max="1800" value="0">
+        <div id="ticks"></div>
+      </div>
+      <div id="clock"><b id="tTime">00:00</b><small id="tFrame">F 0000 / 1800</small></div>
+      <select id="speed" title="재생 속도">
+        <option value="0.25">0.25×</option>
+        <option value="0.33">0.33×</option>
+        <option value="0.5" selected>0.5×</option>
+        <option value="1">1×</option>
+        <option value="2">2×</option>
+      </select>
+    </div>
+    <div class="row toggles">
+      <nav id="presets"></nav>
+      <div id="layerWrap">
+        <button id="btnLayers" title="표시할 레이어 선택">레이어 ▴</button>
+        <div id="layerPanel" class="glass hidden"></div>
+      </div>
+      <label><input type="checkbox" id="tTour" checked> 자동 카메라</label>
+      <label><input type="checkbox" id="tCut" checked> 단면 보기</label>
+      <label><input type="checkbox" id="tGround"> 지하 투시</label>
+      <label><input type="checkbox" id="tFlow" checked> 흐름 입자</label>
+      <label><input type="checkbox" id="tLabel" checked> 라벨</label>
+      <label><input type="checkbox" id="tLoop"> 반복</label>
+    </div>
+  </footer>
+
+  <div id="loading"><div class="spinner"></div><span>3D 모델 불러오는 중…</span></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

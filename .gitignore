@@ -1,0 +1,6 @@
+node_modules/
+# regenerated from node_modules by `yarn` / `npm install` (scripts/vendor.js)
+web/vendor/
+*.blend1
+.DS_Store
+Thumbs.db
