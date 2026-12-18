@@ -965,6 +965,7 @@ async function load() {
     r.blur = makeBlur(name, def); R.fx.equip.add(r.blur);
   }
   R.buried = new BuriedXRay(model); R.fx.pipe.add(R.buried.group);
+  initOccluders(model);
   // hull foam: the moored carrier's waterline footprint (bridge wings overhang ~1.4 m past the hull)
   const ship = model.getObjectByName('LNG_SHIP');
   if (ship) {
@@ -992,7 +993,7 @@ async function load() {
       const eq = l.id === 'FW' ? 'BFP' : l.id;
       const objs = R.pickables.filter((o) => o.userData.eq === l.id && shown(o));
       showInfo(eq, objs.length === 1 ? objs[0] : null);
-      focusOn(objs, obj.position);
+      if (!state.tour) focusOn(objs, obj.position);        // auto camera on: info + highlight only, tour keeps going
     });
     scene.add(obj); R.labels.push(obj);
   }
@@ -1013,6 +1014,82 @@ async function load() {
 
   applyCut(); applyGround(); applyLayers();
   $('loading').classList.add('hidden');
+}
+
+// ==================================================== occluder fading ====
+// The current step's targets (outlined) and a clicked object must stay visible: whatever stands between the
+// camera and them (steel frames, buildings, other equipment) is faded to a ghost while it is in the way.
+// Every OCC.every frames, rays go from the camera to sample points of each target's box (centre + corners
+// pulled toward the centre); candidates are tested by world box first, then by triangles if light enough.
+const OCC = { alpha: 0.14, fade: 4.0, every: 4, corner: 0.55, maxTargets: 6, preciseTris: 30000 };
+const occ = { cands: [], want: new Set(), fading: new Map(), tick: 0 };
+const _ocRay = new THREE.Raycaster(), _ocP = new THREE.Vector3(), _ocC = new THREE.Vector3(), _ocB = new THREE.Box3();
+const _ocHit = new THREE.Vector3(), _ocHits = [];
+function initOccluders(model) {
+  for (const top of model.children) {
+    if (SITE_ALWAYS.test(top.name)) continue;                      // ground, sea, roads: never fade
+    top.traverse((o) => {
+      if (!o.isMesh || o.userData.role) return;                     // glass / shells / pipes / banks fade themselves
+      const g = o.geometry, tris = (g.index ? g.index.count : g.attributes.position.count) / 3;
+      occ.cands.push({ o, box: new THREE.Box3().setFromObject(o), precise: tris <= OCC.preciseTris });
+    });
+  }
+}
+function occTargets() {
+  const t = outline.selectedObjects.filter(shown).slice(0, OCC.maxTargets);
+  if (selBox && selBox.object && shown(selBox.object)) t.push(selBox.object);
+  return t;
+}
+function findOccluders(targets) {
+  occ.want.clear();
+  if (!targets.length) return;
+  const own = new Set();
+  targets.forEach((t) => t.traverse((o) => own.add(o)));
+  const cam = camera.position;
+  for (const t of targets) {
+    _ocB.setFromObject(t); if (_ocB.isEmpty()) continue;
+    _ocB.getCenter(_ocC);
+    const pts = [_ocC.clone()];
+    for (let i = 0; i < 8; i++) {
+      _ocP.set(i & 1 ? _ocB.max.x : _ocB.min.x, i & 2 ? _ocB.max.y : _ocB.min.y, i & 4 ? _ocB.max.z : _ocB.min.z);
+      pts.push(_ocC.clone().lerp(_ocP, OCC.corner));
+    }
+    for (const p of pts) {
+      const dist = cam.distanceTo(p);
+      _ocRay.set(cam, _ocP.copy(p).sub(cam).normalize()); _ocRay.far = dist;
+      for (const c of occ.cands) {
+        if (occ.want.has(c.o) || own.has(c.o) || !shown(c.o)) continue;
+        if (!_ocRay.ray.intersectBox(c.box, _ocHit) || cam.distanceTo(_ocHit) > dist - 0.5) continue;
+        if (c.precise) {
+          _ocHits.length = 0; c.o.raycast(_ocRay, _ocHits);
+          if (!_ocHits.some((h) => h.distance < dist - 0.5)) continue;
+        }
+        occ.want.add(c.o);
+      }
+    }
+  }
+}
+function setOccAlpha(o, a) {
+  const ud = o.userData;
+  if (a >= 0.999) {                                                 // fully back: original shared material
+    if (ud.occOrig) { o.material = ud.occOrig; o.castShadow = ud.occShadow; }
+    return;
+  }
+  if (!ud.occMat) {
+    ud.occOrig = o.material; ud.occShadow = o.castShadow;
+    ud.occMat = o.material.clone(); ud.occMat.transparent = true; ud.occMat.depthWrite = false; ud.occMat.needsUpdate = true;
+  }
+  o.material = ud.occMat; o.castShadow = false;
+  ud.occMat.opacity = ud.occOrig.opacity * a;
+}
+function updateOccluders(dt) {
+  if (++occ.tick % OCC.every === 0) findOccluders(occTargets());
+  for (const o of occ.want) if (!occ.fading.has(o)) occ.fading.set(o, 1);
+  for (const [o, a] of occ.fading) {
+    const na = occ.want.has(o) ? Math.max(OCC.alpha, a - OCC.fade * dt) : Math.min(1, a + OCC.fade * dt);
+    setOccAlpha(o, na);
+    if (na >= 1) occ.fading.delete(o); else occ.fading.set(o, na);
+  }
 }
 
 // ============================================================ toggles =====
@@ -1162,7 +1239,15 @@ function buildUI() {
   $('tLabel').onchange = (e) => { state.labels = e.target.checked; };
   $('tLoop').onchange = (e) => { state.loop = e.target.checked; };
   $('infoClose').onclick = hideInfo;
-  controls.addEventListener('start', () => { if (state.tour) setTour(false); fly = null; });
+  // mouse on the canvas: right button (pan) hands the camera to the user = auto camera off. Left drag (orbit)
+  // and wheel keep the auto camera: the user looks around freely and it eases back TOUR_RESUME s after release.
+  renderer.domElement.addEventListener('pointerdown', (e) => { tourHold.btn = e.button; }, true);   // before OrbitControls
+  controls.addEventListener('start', () => {
+    fly = null;
+    if (tourHold.btn === 2) { if (state.tour) setTour(false); return; }
+    tourHold.on = true;
+  });
+  controls.addEventListener('end', () => { tourHold.on = false; tourHold.btn = -1; tourHold.until = clock.elapsedTime + TOUR_RESUME; });
   addEventListener('keydown', (e) => {
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
     if (e.code === 'ArrowRight') jumpTo(Math.min(STEPS.length - 1, Math.max(0, currentStep) + 1));
@@ -1170,6 +1255,8 @@ function buildUI() {
     if (e.code === 'Escape') hideInfo();
   });
 }
+const TOUR_RESUME = 2.0;                                   // s after a left-drag / wheel before the auto camera takes over again
+const tourHold = { on: false, until: 0, btn: -1 };
 function setTour(on) { state.tour = on; $('tTour').checked = on; if (on) fly = null; }
 function togglePlay() { if (state.p >= 1) state.p = 0; state.playing = !state.playing; syncPlay(); }
 function syncPlay() { $('btnPlay').textContent = state.playing ? '❚❚' : '▶'; }
@@ -1272,6 +1359,7 @@ const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
 let downAt = null;
 renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
 renderer.domElement.addEventListener('pointerup', (e) => {
+  if (e.button !== 0) return;                             // pick with the left button only (right = pan)
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
   ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   ray.setFromCamera(ndc, camera);
@@ -1282,7 +1370,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   let node = hit.object;
   if (node.parent && node.parent.userData.eq === node.userData.eq && !node.parent.isScene) node = node.parent;
   showInfo(hit.object.userData.eq, node);
-  focusOn([node], hit.point);                             // same as clicking its label: fly there
+  if (!state.tour) focusOn([node], hit.point);             // like its label; with the auto camera on, keep the tour
 });
 
 // ========================================================== animation =====
@@ -1354,7 +1442,7 @@ function frame() {
     camera.position.lerpVectors(fly.p0, fly.p1, k);
     controls.target.lerpVectors(fly.t0, fly.t1, k);
     if (fly.t >= 1) fly = null;
-  } else if (state.tour) {
+  } else if (state.tour && !tourHold.on && time > tourHold.until) {
     tourCam(state.p);
     const f = 1 - Math.exp(-dt * 2.4);
     camera.position.lerp(_tp, f);
@@ -1373,6 +1461,7 @@ function frame() {
   outline.edgeStrength = 7 + 3 * Math.sin(time * 4);
   outline.enabled = outline.selectedObjects.some(shown);
   if (selBox) selBox.update();
+  updateOccluders(dt);
   updateLabels();
   updateStepUI();
   if (++hudTick % 3 === 0) { const v = values(); updateHUD(v); updateCallouts(v); }
