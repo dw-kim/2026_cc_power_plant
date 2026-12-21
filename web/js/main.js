@@ -1241,13 +1241,24 @@ function buildUI() {
   $('infoClose').onclick = hideInfo;
   // mouse on the canvas: right button (pan) hands the camera to the user = auto camera off. Left drag (orbit)
   // and wheel keep the auto camera: the user looks around freely and it eases back TOUR_RESUME s after release.
-  renderer.domElement.addEventListener('pointerdown', (e) => { tourHold.btn = e.button; }, true);   // before OrbitControls
+  // A plain left click (pick an object) must not touch the camera: the hold starts only once the pointer
+  // actually drags, otherwise a click would cut a running fly / freeze the auto camera for TOUR_RESUME s.
+  const el = renderer.domElement;
+  el.addEventListener('pointerdown', (e) => { tourHold.btn = e.button; tourHold.x = e.clientX; tourHold.y = e.clientY; }, true);   // before OrbitControls
+  el.addEventListener('pointermove', (e) => {
+    if (tourHold.btn !== 0 || tourHold.on) return;
+    if (Math.hypot(e.clientX - tourHold.x, e.clientY - tourHold.y) > 5) { fly = null; tourHold.on = true; }
+  });
   controls.addEventListener('start', () => {
+    if (tourHold.btn === 0) return;                            // left button: wait for a real drag (pointermove)
     fly = null;
     if (tourHold.btn === 2) { if (state.tour) setTour(false); return; }
-    tourHold.on = true;
+    tourHold.on = true;                                        // wheel / touch zoom
   });
-  controls.addEventListener('end', () => { tourHold.on = false; tourHold.btn = -1; tourHold.until = clock.elapsedTime + TOUR_RESUME; });
+  controls.addEventListener('end', () => {
+    if (tourHold.on) tourHold.until = clock.elapsedTime + TOUR_RESUME;
+    tourHold.on = false; tourHold.btn = -1;
+  });
   addEventListener('keydown', (e) => {
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
     if (e.code === 'ArrowRight') jumpTo(Math.min(STEPS.length - 1, Math.max(0, currentStep) + 1));
@@ -1256,7 +1267,7 @@ function buildUI() {
   });
 }
 const TOUR_RESUME = 2.0;                                   // s after a left-drag / wheel before the auto camera takes over again
-const tourHold = { on: false, until: 0, btn: -1 };
+const tourHold = { on: false, until: 0, btn: -1, x: 0, y: 0 };
 function setTour(on) { state.tour = on; $('tTour').checked = on; if (on) fly = null; }
 function togglePlay() { if (state.p >= 1) state.p = 0; state.playing = !state.playing; syncPlay(); }
 function syncPlay() { $('btnPlay').textContent = state.playing ? '❚❚' : '▶'; }
